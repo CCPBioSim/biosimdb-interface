@@ -44,7 +44,10 @@ COPY biosimdb_interface/ biosimdb_interface/
 # Install application and its dependencies into the venv
 RUN pip install --upgrade pip
 RUN pip install --no-cache-dir setuptools==84.2.1 gunicorn==27.0.1
-RUN pip install --no-cache-dir .
+# ensure latest version of biosim-extractor is installed in container
+RUN pip install --no-cache-dir . && \
+    TAG=$(python3 -c "import json,urllib.request as u; print(json.load(u.urlopen('https://api.github.com/repos/CCPBioSim/biosim-extractor/releases/latest'))['tag_name'])") && \
+    pip install --no-cache-dir --upgrade "https://github.com/CCPBioSim/biosim-extractor/archive/refs/tags/${TAG}.tar.gz"
 
 # Stage 3: Runtime
 FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c

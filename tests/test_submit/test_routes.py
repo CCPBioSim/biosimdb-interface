@@ -2,6 +2,7 @@ import json
 import os
 from unittest.mock import Mock, patch
 
+import pytest
 import requests
 
 from biosimdb_interface.core.workflows import WorkflowNotFound
@@ -55,12 +56,15 @@ def _write_metadata(workflow):
         json.dump({}, file)
 
 
-def test_do_submit_flashes_invite_message(client, workflow):
-    """Tells a newly invited user to check their email."""
+@pytest.mark.parametrize("invite_status", ["invited", "invite_pending"])
+def test_do_submit_flashes_invite_message(client, workflow, invite_status):
+    """Tell invited users where to find and accept their invitation."""
     _write_metadata(workflow)
 
     with (
-        patch("biosimdb_interface.submit.routes.invite_user", return_value="invited"),
+        patch(
+            "biosimdb_interface.submit.routes.invite_user", return_value=invite_status
+        ),
         patch(
             "biosimdb_interface.submit.routes.prepare_for_invenio",
             return_value="draft-1",
@@ -73,6 +77,8 @@ def test_do_submit_flashes_invite_message(client, workflow):
 
     assert response.status_code == 200
     assert b"check your email" in response.data
+    assert b"Invenio instance > My dashboard > Requests" in response.data
+    assert b"alert-info" in response.data
 
 
 def test_do_submit_no_invite_message_for_existing_member(client, workflow):

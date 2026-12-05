@@ -40,6 +40,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
 
   biosimdb:
+    image: biosimdb-interface:local
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -51,7 +52,11 @@ services:
       PORT: "5002"
       UPLOAD_FOLDER: /tmp/scratch   # keep in sync with the mount target
       TMPDIR: /tmp/scratch
+      REDIS_URL: redis://redis:6379/0
       LOG_LEVEL: DEBUG
+    depends_on:
+      redis:
+        condition: service_healthy
     expose:
       - "5002"
     labels:
@@ -59,3 +64,32 @@ services:
       - traefik.http.routers.biosimdb.rule=Host(`localhost`)
       - traefik.http.routers.biosimdb.entrypoints=web
       - traefik.http.services.biosimdb.loadbalancer.server.port=5002
+
+  worker:
+    image: biosimdb-interface:local
+    command: ["sh", "-c", "rq worker --url \"$$REDIS_URL\" biosimdb"]
+    volumes:
+      - /tmp/scratch/tmp:/tmp/scratch
+    env_file:
+      - ../biosimdb_interface/.env
+    environment:
+      UPLOAD_FOLDER: /tmp/scratch
+      TMPDIR: /tmp/scratch
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  redis-data:

@@ -185,7 +185,8 @@ def do_submit():
         flash(
             "You are not yet a member of the BioSimDB community. "
             "Please check your email for an invitation and accept it "
-            "to complete your submission.",
+            "to complete your submission. If you cannot find your invite, "
+            'please check "Invenio instance > My dashboard > Requests".',
             "info",
         )
     if invite_status == INVITE_PENDING:
@@ -193,7 +194,7 @@ def do_submit():
             "You have already been invited to the BioSimDB community. "
             "Please check your email for the invitation and accept it "
             "to complete your submission. If you cannot find your invite, "
-            'please check "My dashboard > Requests" in PSDI data-collections.',
+            'please check "Invenio instance > My dashboard > Requests".',
             "info",
         )
     if invite_status == INVITE_FAILED:

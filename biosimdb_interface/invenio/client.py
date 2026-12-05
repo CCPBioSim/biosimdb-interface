@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import requests
-from flask import current_app
+from flask import current_app, has_app_context
 
 from biosimdb_interface.core.cancellation import UploadCancelled
 
@@ -64,6 +64,8 @@ def run_record_upload(
     r = s.post(f"{api}/api/records", json=data)
     r.raise_for_status()
     draft_id = r.json()["id"]
+    if has_app_context():
+        current_app.logger.info("Created Invenio draft %s", draft_id)
 
     try:
         for file in files:

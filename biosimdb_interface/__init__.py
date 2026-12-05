@@ -46,8 +46,17 @@ def create_app(test_config=None):
     app.config.from_mapping(
         SECRET_KEY=os.getenv("SECRET_KEY", "dev"),
         WORKFLOW_TTL_SECONDS=int(os.getenv("WORKFLOW_TTL_SECONDS", "14400")),
+        REDIS_URL=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+        API_JOB_TIMEOUT=int(os.getenv("API_JOB_TIMEOUT", "86400")),
+        API_TITLE="BioSimDB Deposition API",
+        API_VERSION="v1",
+        OPENAPI_VERSION="3.0.3",
+        OPENAPI_SWAGGER_UI_PATH="/docs",
         UPLOAD_FOLDER=os.getenv("UPLOAD_FOLDER", "/tmp"),  # App specific
         MAX_UPLOAD_BYTES=int(os.getenv("MAX_UPLOAD_BYTES", str(200 * 1024**3))),
+        API_MAX_WORKFLOW_BYTES=int(
+            os.getenv("API_MAX_WORKFLOW_BYTES", str(200 * 1024**3))
+        ),
         UPLOAD_CHUNK_SIZE=int(os.getenv("UPLOAD_CHUNK_SIZE", str(32 * 1024 * 1024))),
         CLIENT_ID=os.getenv("CLIENT_ID", ""),
         CLIENT_SECRET=os.getenv("CLIENT_SECRET", ""),
@@ -67,6 +76,11 @@ def create_app(test_config=None):
     else:
         # load the test config if passed in
         app.config.from_mapping(test_config)
+
+    app.config["OPENAPI_URL_PREFIX"] = f"{app.config['APPLICATION_BASE']}/api"
+    app.config["OPENAPI_SWAGGER_UI_URL"] = (
+        f"{app.config['APPLICATION_BASE']}/api/swagger-assets/"
+    )
 
     if not app.config.get("TESTING") and app.config["SECRET_KEY"] == "dev":
         raise RuntimeError("SECRET_KEY must be set to a secure value in production.")
@@ -114,6 +128,10 @@ def create_app(test_config=None):
     from .submit import submit_bp
 
     app.register_blueprint(submit_bp, url_prefix=app.config["APPLICATION_BASE"])
+
+    from .api import register_api
+
+    register_api(app)
 
     # register unexpected errors handler app-wide
     app.register_error_handler(Exception, handle_unexpected_error)

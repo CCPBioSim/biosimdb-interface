@@ -8,6 +8,9 @@ biosimdb-interface
 
 A repository for extracting and uploading simulation data via a web interface to the PSDI hosted BioSimDB community data-collection.
 
+The application also provides an authenticated REST API with Swagger UI and
+background extraction and draft submission. See the [REST API guide](docs/source/rest_api.rst).
+
 ## Project Status
 
 | Category       | Badges |

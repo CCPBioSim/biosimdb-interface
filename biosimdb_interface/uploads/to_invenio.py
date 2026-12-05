@@ -28,7 +28,7 @@ def _flatten_saved_files(saved_files):
 def _load_pending_upload_paths(tmpdir):
     """Load allowed upload file paths for deferred submission.
 
-    Reads the persisted uploads manifest and returns existing files only.
+    Reads the persisted uploads manifest and requires every listed file.
     If simulation_metadata.json exists, it is appended to the upload list.
 
     Args:
@@ -38,13 +38,16 @@ def _load_pending_upload_paths(tmpdir):
     list[str]: File paths that should be uploaded to Invenio.
 
     Raises:
-    FileNotFoundError: If pending_uploads.json is missing.
+    FileNotFoundError: If the manifest or a listed file is missing.
     json.JSONDecodeError: If pending_uploads.json is not valid JSON.
     """
     path = pending_uploads_path(tmpdir)
     with open(path) as f:
         saved_files = json.load(f)
-    files = [p for p in _flatten_saved_files(saved_files) if os.path.isfile(p)]
+    files = _flatten_saved_files(saved_files)
+    for path in files:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Submission file is missing: {path}")
     sim_meta_path = os.path.join(tmpdir, SIM_METADATA_FILENAME)
     if os.path.isfile(sim_meta_path):
         files.append(sim_meta_path)
@@ -53,7 +56,7 @@ def _load_pending_upload_paths(tmpdir):
 
 
 def _data_collections_upload(
-    metadata_path, files_path, cancelled=lambda: False, report=None
+    metadata_path, files_path, cancelled=lambda: False, report=None, access_token=None
 ):
     """Upload metadata as a draft PSDI data-collections record.
 
@@ -64,7 +67,7 @@ def _data_collections_upload(
     Returns:
     tuple: (repository, draft_id) from the Invenio upload response.
     """
-    token = session.get("access_token")
+    token = access_token if access_token is not None else session.get("access_token")
     API_BASE = current_app.config["API_BASE"]
     return run_record_upload(
         api_url=API_BASE,
@@ -94,7 +97,7 @@ def _fill_invenio_metadata(form_data):
     return invenio_data
 
 
-def prepare_for_invenio(sim_metadata, tmpdir, reporter=None):
+def prepare_for_invenio(sim_metadata, tmpdir, reporter=None, access_token=None):
     """Create Invenio metadata and upload allow listed files from tmpdir.
 
     Args:
@@ -133,5 +136,6 @@ def prepare_for_invenio(sim_metadata, tmpdir, reporter=None):
         file_paths,
         cancelled=lambda: is_submission_cancelled(tmpdir),
         report=reporter.update if reporter else None,
+        **({"access_token": access_token} if access_token is not None else {}),
     )
     return draft_id

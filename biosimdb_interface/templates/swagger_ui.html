@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>{{title}}</title>
+    <link href="{{swagger_ui_url}}swagger-ui.css" rel="stylesheet" type="text/css"/>
+    <style>
+      .chunked-upload-operation .opblock-body > .opblock-section,
+      .chunked-upload-operation .opblock-body > .execute-wrapper {
+        display: none;
+      }
+      .chunk-upload { padding: 20px; }
+      .chunk-upload label { display: block; margin: 10px 0; }
+      .chunk-upload progress { width: 100%; }
+      .chunk-upload output { display: block; white-space: pre-wrap; }
+      .chunk-upload .workflow-id input { width: 100%; max-width: 24em; }
+      .extraction-status, .submission-status { padding: 0 20px; }
+      .extraction-status progress, .submission-status progress { width: 100%; }
+      .extraction-status output, .submission-status output { display: block; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <div id="swagger-ui-container"></div>
+    <script src="{{swagger_ui_url}}swagger-ui-standalone-preset.js"></script>
+    <script src="{{swagger_ui_url}}swagger-ui-bundle.js"></script>
+    <script>
+      const config = Object.assign({
+        url: {{ spec_url | tojson }},
+        dom_id: '#swagger-ui-container'
+      }, {{ swagger_ui_config | tojson }});
+      config.responseInterceptor = function(response) {
+        try {
+          window.trackWorkflowResponse?.(response);
+        } catch (error) {
+          console.error('Could not track workflow status:', error);
+        }
+        return response;
+      };
+      window.onload = function() { window.ui = SwaggerUIBundle(config); };
+    </script>
+    <script type="module" src="{{ url_for('static', filename='js/api/chunked_swagger.js') }}"></script>
+    <script type="module" src="{{ url_for('static', filename='js/api/workflow_status_swagger.js') }}"></script>
+  </body>
+</html>

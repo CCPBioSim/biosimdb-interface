@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 
@@ -72,8 +73,6 @@ def test_chunk_index_out_of_range(tmp_path):
 
 
 def test_checksum_verified(tmp_path):
-    import hashlib
-
     upload = start(tmp_path)
     for i in range(3):
         send(upload, DATA, i)
@@ -81,6 +80,41 @@ def test_checksum_verified(tmp_path):
         upload.complete(sha256="0" * 64)
     assert exc.value.status_code == 422
     assert upload.complete(hashlib.sha256(DATA).hexdigest())
+
+
+def test_fingerprinted_resume_requires_matching_hash_and_verifies_completion(tmp_path):
+    digest = hashlib.sha256(DATA).hexdigest()
+    upload = start(tmp_path, sha256=digest)
+    send(upload, DATA, 0)
+    for wrong in (None, "0" * 64):
+        with pytest.raises(UploadError) as exc:
+            start(tmp_path, sha256=wrong)
+        assert exc.value.status_code == 409
+    upload = start(tmp_path, sha256=digest.upper())
+    assert upload.received() == [0]
+    send(upload, DATA, 1)
+    send(upload, DATA, 2)
+    with pytest.raises(UploadError) as exc:
+        upload.complete("0" * 64)
+    assert exc.value.status_code == 409
+    assert upload.complete()
+
+
+def test_cannot_relabel_legacy_upload_as_fingerprinted(tmp_path):
+    start(tmp_path)
+    with pytest.raises(UploadError) as exc:
+        start(tmp_path, sha256=hashlib.sha256(DATA).hexdigest())
+    assert exc.value.status_code == 409
+
+
+def test_fingerprinted_upload_rejects_changed_content(tmp_path):
+    upload = start(tmp_path, sha256=hashlib.sha256(DATA).hexdigest())
+    changed = bytes(len(DATA))
+    for i in range(3):
+        send(upload, changed, i)
+    with pytest.raises(UploadError) as exc:
+        upload.complete()
+    assert exc.value.status_code == 422
 
 
 @pytest.mark.parametrize(

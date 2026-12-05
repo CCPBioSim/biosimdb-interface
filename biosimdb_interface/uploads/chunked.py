@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 
 from werkzeug.utils import secure_filename
@@ -46,7 +47,15 @@ class ChunkedUpload:
         return hashlib.sha256(f"{filename}:{size}".encode()).hexdigest()[:32]
 
     @classmethod
-    def start(cls, tmpdir, filename, size, max_bytes, chunk_size=DEFAULT_CHUNK_SIZE):
+    def start(
+        cls,
+        tmpdir,
+        filename,
+        size,
+        max_bytes,
+        chunk_size=DEFAULT_CHUNK_SIZE,
+        sha256=None,
+    ):
         """Start or resume an upload after validating name, size and free space."""
         name = secure_filename(filename or "")
         if not name:
@@ -55,15 +64,28 @@ class ChunkedUpload:
             raise UploadError("Invalid file size.")
         if size > max_bytes:
             raise UploadError("File exceeds the maximum allowed size.", 413)
+        if sha256 is not None:
+            if not isinstance(sha256, str) or not re.fullmatch(
+                r"[a-fA-F0-9]{64}", sha256
+            ):
+                raise UploadError("Invalid SHA-256 fingerprint.")
+            sha256 = sha256.lower()
 
         upload = cls(tmpdir, cls.make_id(name, size))
         if not os.path.isfile(upload._meta_path):
             if shutil.disk_usage(tmpdir).free < size:
                 raise UploadError("Not enough disk space on the server.", 507)
-            upload._create(name, size, chunk_size)
-        return upload.load()
+            upload._create(name, size, chunk_size, sha256)
+        upload.load()
+        if upload.meta.get("sha256") != sha256:
+            raise UploadError(
+                "Fingerprint does not match the existing upload. "
+                "Abort and restart an unverified upload to use a fingerprint.",
+                409,
+            )
+        return upload
 
-    def _create(self, name, size, chunk_size):
+    def _create(self, name, size, chunk_size, sha256=None):
         """Preallocate the data file and persist metadata."""
         os.makedirs(self.staging, exist_ok=True)
         try:
@@ -82,6 +104,8 @@ class ChunkedUpload:
             "chunk_size": chunk_size,
             "total": -(-size // chunk_size),
         }
+        if sha256 is not None:
+            meta["sha256"] = sha256
         with open(self._meta_path + ".tmp", "w") as f:
             json.dump(meta, f)
         os.replace(self._meta_path + ".tmp", self._meta_path)
@@ -109,7 +133,7 @@ class ChunkedUpload:
             "received": self.received(),
         }
 
-    def write_chunk(self, index, stream, content_length):
+    def write_chunk(self, index, stream, content_length, sha256=None):
         """Write one chunk at its offset; mark it received only when complete."""
         meta = self.meta
         if not 0 <= index < meta["total"]:
@@ -121,6 +145,7 @@ class ChunkedUpload:
             raise UploadError(f"Chunk must be exactly {expected} bytes.")
 
         written = 0
+        digest = hashlib.sha256() if sha256 else None
         # Own handle per request, so seek+write is safe across parallel chunks
         # and portable (os.pwrite is unavailable on Windows).
         with open(self.part_path, "r+b") as f:
@@ -130,10 +155,14 @@ class ChunkedUpload:
                 if not buf:
                     break
                 f.write(buf)
+                if digest is not None:
+                    digest.update(buf)
                 written += len(buf)
 
         if written != expected:
             raise UploadError("Incomplete chunk received.")
+        if digest is not None and digest.hexdigest() != sha256:
+            raise UploadError("Chunk fingerprint mismatch.", 422)
         open(os.path.join(self.staging, str(index)), "wb").close()
 
     def complete(self, sha256=None):
@@ -145,7 +174,11 @@ class ChunkedUpload:
         missing = set(range(self.meta["total"])) - set(self.received())
         if missing:
             raise UploadError(f"Missing {len(missing)} chunk(s).", 409)
-        if sha256 and self._sha256() != sha256.lower():
+        expected = self.meta.get("sha256")
+        if sha256 and expected and sha256.lower() != expected:
+            raise UploadError("Checksum differs from the original fingerprint.", 409)
+        checksum = expected or (sha256.lower() if sha256 else None)
+        if checksum and self._sha256() != checksum:
             raise UploadError("Checksum mismatch. Please re-upload.", 422)
 
         final = os.path.join(self.tmpdir, self.meta["name"])

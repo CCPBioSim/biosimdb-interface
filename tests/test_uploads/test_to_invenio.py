@@ -3,6 +3,7 @@ import os
 import tempfile
 from unittest.mock import patch
 
+import pytest
 from flask import session
 from werkzeug.datastructures import ImmutableMultiDict
 
@@ -56,6 +57,17 @@ def test_load_pending_upload_paths_uses_manifest_and_includes_sim_metadata(app):
     assert traj_path in files
     assert top_path in files
     assert sim_meta_path in files
+
+
+def test_load_pending_upload_paths_rejects_missing_files(tmp_path):
+    from biosimdb_interface.uploads.to_invenio import _load_pending_upload_paths
+
+    missing = tmp_path / "missing.xtc"
+    (tmp_path / "pending_uploads.json").write_text(
+        json.dumps({"trajectory": [str(missing)]})
+    )
+    with pytest.raises(FileNotFoundError, match="Submission file is missing"):
+        _load_pending_upload_paths(str(tmp_path))
 
 
 def test_data_collections_upload_passes_token_and_files(app):

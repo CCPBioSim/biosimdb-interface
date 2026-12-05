@@ -39,7 +39,12 @@ dependencies = [
     "MDAnalysis==2.11.0",
     "python-dotenv==1.2.4",
     "gunicorn>=26,<28",
-    "biosim-extractor>=1.2.0,<2.0"
+    "biosim-extractor>=1.2.0,<2.0",
+    "flask-smorest>=0.46,<1.0",
+    "redis>=5,<7",
+    "rq>=2,<3",
+    "filelock>=3.13,<4",
+    "swagger-ui-bundle>=1.1,<2"
 ]
 
 [project.urls]
@@ -56,7 +61,8 @@ testing = [
     "pytest>=9.0,<10.0",
     "pytest-cov>=7.0,<8.0",
     "pytest-sugar>=1.1,<2.0",
-    "pytest-mock==3.17.0"
+    "pytest-mock==3.17.0",
+    "fakeredis>=2.23,<3"
 ]
 
 pre-commit = [

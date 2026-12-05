@@ -53,6 +53,7 @@ Explore the documentation
 
    Access to BioSimDB <biosimdb_intro>
    Run your own Instance <interface_instance_intro>
+   REST API <rest_api>
    Contributing <contributing>
    API <reference/biosimdb_interface/index>
 

@@ -1,3 +1,22 @@
+/** Send only chunks not already acknowledged by the server. */
+export async function uploadChunks(init, sendChunk, onProgress, concurrency = 4) {
+    const pending = [];
+    for (let i = 0; i < init.total_chunks; i++) {
+        if (!init.received.includes(i)) pending.push(i);
+    }
+
+    let done = init.total_chunks - pending.length;
+    onProgress(done / init.total_chunks);
+    const worker = async () => {
+        while (pending.length) {
+            await sendChunk(pending.shift());
+            onProgress(++done / init.total_chunks);
+        }
+    };
+    const workers = Math.min(concurrency, pending.length);
+    await Promise.all(Array.from({ length: workers }, worker));
+}
+
 /** Uploads files to the server in parallel, resumable chunks. */
 export class ChunkedUploader {
     constructor(workflowId, { concurrency = 4, retries = 4, signal } = {}) {
@@ -50,20 +69,7 @@ export class ChunkedUploader {
     /** Upload a File; resolves to its server-side filename. */
     async upload(file, onProgress = () => {}) {
         const init = await this._post('/init', { filename: file.name, size: file.size });
-        const pending = [];
-        for (let i = 0; i < init.total_chunks; i++) {
-            if (!init.received.includes(i)) pending.push(i);
-        }
-
-        let done = init.total_chunks - pending.length;
-        const worker = async () => {
-            while (pending.length) {
-                await this._sendChunk(file, init, pending.shift());
-                onProgress(++done / init.total_chunks);
-            }
-        };
-        const workers = Math.min(this.concurrency, pending.length);
-        await Promise.all(Array.from({ length: workers }, worker));
+        await uploadChunks(init, index => this._sendChunk(file, init, index), onProgress, this.concurrency);
 
         return (await this._post(`/${init.upload_id}/complete`, {})).filename;
     }

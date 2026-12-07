@@ -1,3 +1,7 @@
+# Multi-stage build: fetch the latest schema artifacts, install the latest
+# interface and extractor releases in a virtual environment, then run the
+# interface with Gunicorn as a non-root user.
+
 # Stage 1: Fetch Schema Artifacts
 FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS schema-fetcher
 
@@ -27,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-dev \
     build-essential \
     libgomp1 \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Create virtual environment
@@ -37,15 +42,12 @@ ENV PATH="/venv/bin:$PATH"
 
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE ./
-COPY biosimdb_interface/ biosimdb_interface/
+# ensure latest version of biosimdb-interface is installed in container
+RUN TAG=$(python3 -c "from urllib.request import urlopen; u = urlopen('https://github.com/CCPBioSim/biosimdb-interface/releases/latest').geturl(); prefix = 'https://github.com/CCPBioSim/biosimdb-interface/releases/tag/'; assert u.startswith(prefix), f'Unexpected release URL: {u}'; print(u[len(prefix):])") && \
+    pip install --no-cache-dir "https://github.com/CCPBioSim/biosimdb-interface/archive/refs/tags/${TAG}.tar.gz"
 
-# Install application and its dependencies into the venv
-RUN pip install --upgrade pip
-RUN pip install --no-cache-dir setuptools==84.2.1 gunicorn==27.0.1
 # ensure latest version of biosim-extractor is installed in container
-RUN pip install --no-cache-dir . && \
-    TAG=$(python3 -c "from urllib.request import urlopen; u = urlopen('https://github.com/CCPBioSim/biosim-extractor/releases/latest').geturl(); prefix = 'https://github.com/CCPBioSim/biosim-extractor/releases/tag/'; assert u.startswith(prefix), f'Unexpected release URL: {u}'; print(u[len(prefix):])") && \
+RUN TAG=$(python3 -c "from urllib.request import urlopen; u = urlopen('https://github.com/CCPBioSim/biosim-extractor/releases/latest').geturl(); prefix = 'https://github.com/CCPBioSim/biosim-extractor/releases/tag/'; assert u.startswith(prefix), f'Unexpected release URL: {u}'; print(u[len(prefix):])") && \
     pip install --no-cache-dir --upgrade "https://github.com/CCPBioSim/biosim-extractor/archive/refs/tags/${TAG}.tar.gz"
 
 # Stage 3: Runtime

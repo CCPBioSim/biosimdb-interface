@@ -37,7 +37,9 @@ EXTRACTED = {"trajectory": {"trajectory_output": {"frame_count": 1}}}
 
 @pytest.fixture
 def api(app, monkeypatch, tmp_path):
-    app.config.update(UPLOAD_FOLDER=str(tmp_path), API_JOB_TIMEOUT=60)
+    app.config.update(
+        UPLOAD_FOLDER=str(tmp_path), API_JOB_TIMEOUT=60, BIOSIM_SCHEMA_PATH=""
+    )
     redis_url = os.environ.get("BIOSIMDB_TEST_REDIS_URL")
     redis = Redis.from_url(redis_url) if redis_url else fakeredis.FakeRedis()
     monkeypatch.setattr(jobs, "connection", lambda: redis)
@@ -533,10 +535,20 @@ def test_real_extracted_metadata_overwrites_changes_and_validates_manual_fields(
     url = f"/api/metadata/{workflow}"
     extracted = client.get(url, headers=headers()).json
     assert extracted["trajectory"]["trajectory_output"]["frame_count"] == 1
+    assert extracted["settings"]["integrator"]["time_step"] == {
+        "value": None,
+        "value_unit": None,
+    }
+    assert extracted["compute"]["hardware"]["node_count"] is None
+    assert "files" not in extracted
     assert (
         client.post(url, data=metadata_file(extracted), headers=headers()).status_code
         == 200
     )
+    (stored_file,) = (root(app) / workflow).glob("simulation_metadata-*.json")
+    stored = json.loads(stored_file.read_text())
+    assert "settings" not in stored
+    assert "None" not in str(stored)
     extracted["trajectory"]["trajectory_output"]["frame_count"] = 2
     assert (
         client.post(url, data=metadata_file(extracted), headers=headers()).status_code
@@ -550,6 +562,55 @@ def test_real_extracted_metadata_overwrites_changes_and_validates_manual_fields(
     assert rejected.json["error"]
     assert rejected.json["details"]
     assert client.get(url, headers=headers()).json == saved
+
+
+def test_metadata_accepts_pasted_json(api, app):
+    client, redis = api
+    workflow = upload(client)
+    extract_workflow(client, redis, workflow)
+    url = f"/api/metadata/{workflow}"
+    edited = {**EXTRACTED, "title": "pasted"}
+    response = client.post(url, json=edited, headers=headers())
+    assert response.status_code == 200, response.json
+    assert client.get(url, headers=headers()).json == edited
+    bad = {"Content-Type": "application/json", **headers()}
+    assert client.post(url, data="{", headers=bad).status_code == 400
+    assert client.post(url, json=[], headers=headers()).status_code == 400
+    assert client.post(url, headers=headers()).status_code == 400
+    assert client.get(url, headers=headers()).json == edited
+
+
+def test_delete_several_and_all_workflows(api, app):
+    client, redis = api
+    first, second, busy = upload(client), upload(client), upload(client)
+    other = upload(client, user="bob")
+    client.post(f"/api/extract/{busy}", headers=headers())
+    missing = "00000000-0000-4000-8000-000000000000"
+    ids = ",".join([first, second, first, busy, other, missing, "bad"])
+    response = client.delete(f"/api/delete/{ids}", headers=headers())
+    assert response.status_code == 200, response.json
+    assert response.json["ok"] is False
+    assert response.json["deleted"] == [first, second]
+    assert {item["workflow_id"] for item in response.json["failed"]} == {
+        busy,
+        other,
+        missing,
+        "bad",
+    }
+    assert not (root(app) / first).exists()
+    assert (root(app) / busy).exists() and (root(app) / other).exists()
+    too_many = ",".join([missing] * 101)
+    assert (
+        client.delete(f"/api/delete/{too_many}", headers=headers()).status_code == 400
+    )
+
+    work(redis)
+    everything = client.delete("/api/delete", headers=headers())
+    assert everything.status_code == 200
+    assert everything.json == {"ok": True, "deleted": [busy], "failed": []}
+    assert client.get("/api/workflows", headers=headers()).json == {"workflows": []}
+    assert (root(app) / other).exists()
+    assert client.delete("/api/delete").status_code == 401
 
 
 def test_authentication_and_isolation(api):
@@ -692,6 +753,7 @@ def test_swagger_uses_local_assets_and_documents_files(api):
         "/api/metadata/{workflow_id}",
         "/api/submit/{workflow_id}",
         "/api/status/{workflow_id}",
+        "/api/delete",
         "/api/delete/{workflow_id}",
         "/api/workflows",
     }

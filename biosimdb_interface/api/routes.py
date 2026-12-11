@@ -14,7 +14,7 @@ from biosim_extractor.metadata.validatemetadata import (
     MetadataValidationError,
     validate_metadata,
 )
-from flask import current_app, g, jsonify, request, send_file
+from flask import current_app, g, jsonify, request
 from flask.views import MethodView
 from flask_smorest import Blueprint, abort
 from redis.exceptions import RedisError
@@ -25,6 +25,7 @@ from ..extract.validation import validate_with_mdanalysis
 from ..uploads.chunked import UploadError
 from . import chunked, jobs, schemas, workflows
 from .auth import authenticate
+from .skeleton import build_skeleton, fill_empty, prune_empty
 
 blueprint = Blueprint("api", __name__, description="BioSimDB Deposition workflows")
 blueprint.before_request(authenticate)
@@ -41,6 +42,7 @@ api_doc = blueprint.doc(
 )
 
 METADATA_LIMIT = 10 * 1024 * 1024
+MAX_BULK_DELETE = 100
 CHUNK_FILE_SPEC = {
     "type": "object",
     "required": ["name", "size", "hashes"],
@@ -419,29 +421,60 @@ class Metadata(MethodView):
     """Upload or download simulation metadata."""
 
     @api_doc
-    @blueprint.arguments(schemas.MetadataForm, location="files")
     @blueprint.response(200, schemas.Status)
     @blueprint.doc(
+        requestBody={
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "metadata": {
+                                "type": "string",
+                                "format": "binary",
+                                "description": "The simulation_metadata.json file.",
+                            },
+                        },
+                    }
+                },
+                "application/json": {
+                    "schema": {"type": "object", "additionalProperties": True}
+                },
+            },
+        },
         responses={
             409: {"description": "Successful extraction required or workflow busy"},
             422: {
                 "description": "Merged metadata is invalid or extraction is empty; "
                 "validation errors include an error heading and details"
             },
-        }
+        },
     )
-    def post(self, files, workflow_id):
+    def post(self, workflow_id):
         """Merge uploaded metadata with the last successful extraction.
 
         Extracted values take precedence. Additional fields are validated
-        against the BioSim schema. Extracted lists retain their order and length.
+        against the `BioSim schema
+        <https://biosim-schema.readthedocs.io/en/latest/schema_intro.html>`_.
+        Extracted lists retain their order and length.
+        Empty values (null, empty strings, lists and objects) are ignored, so the
+        file downloaded from GET can be uploaded with unfilled fields left in.
+
+        Send the JSON either as a `metadata` file (multipart/form-data) or
+        directly as an application/json request body.
         """
         try:
-            metadata = json.load(files["metadata"].stream)
+            if request.is_json:
+                metadata = request.get_json()
+            elif "metadata" in request.files:
+                metadata = json.load(request.files["metadata"].stream)
+            else:
+                abort(400, message="Provide a metadata file or a JSON body.")
         except (ValueError, UnicodeDecodeError):
-            abort(400, message="The metadata file is not valid JSON.")
+            abort(400, message="The metadata is not valid JSON.")
         if not isinstance(metadata, dict):
-            abort(400, message="The metadata file must contain a JSON object.")
+            abort(400, message="The metadata must contain a JSON object.")
         metadata.pop("files", None)
         with workflows.locked(workflow_id):
             path, state = workflows.load(workflow_id, g.api_user_id)
@@ -461,7 +494,7 @@ class Metadata(MethodView):
                 abort(409, message="Extraction baseline missing; run extraction again.")
             if not has_extracted_value(baseline):
                 abort(422, message="Extraction produced no comparable metadata.")
-            metadata = merge_extracted_metadata(baseline, metadata)
+            metadata = prune_empty(merge_extracted_metadata(baseline, metadata))
             try:
                 validate_metadata(
                     convert_populated_metadata_units(metadata),
@@ -493,16 +526,23 @@ class Metadata(MethodView):
         }
     )
     def get(self, workflow_id):
-        """Download the extracted or uploaded simulation_metadata.json."""
+        """Download the extracted or uploaded simulation_metadata.json.
+
+        Every schema field is included; fields without a value are null or empty
+        lists, ready to be filled in. They are ignored when uploaded unfilled.
+        """
         with workflows.locked(workflow_id):
             path, state = workflows.load(workflow_id, g.api_user_id)
             if not state["metadata"]:
                 abort(404, message="No metadata has been extracted or uploaded.")
-            return send_file(
-                jobs.metadata_path(path, state),
-                mimetype="application/json",
-                download_name=jobs.METADATA_FILENAME,
-            )
+            metadata = json.loads(jobs.metadata_path(path, state).read_text())
+        return current_app.response_class(
+            json.dumps(fill_empty(build_skeleton(), metadata), indent=2),
+            mimetype="application/json",
+            headers={
+                "Content-Disposition": (f'inline; filename="{jobs.METADATA_FILENAME}"')
+            },
+        )
 
 
 @blueprint.route("/submit/<workflow_id>")
@@ -547,19 +587,20 @@ class WorkflowStatus(MethodView):
             return result
 
 
-@blueprint.route("/delete/<workflow_id>")
-class Delete(MethodView):
-    """Delete a workflow."""
-
-    @api_doc
-    @blueprint.response(200, schemas.SuccessSchema)
-    def delete(self, workflow_id):
-        """Delete a workflow and all of its content."""
-        with workflows.locked(workflow_id):
-            path, state = workflows.load(workflow_id, g.api_user_id)
-            idle(path, state)
-            workflows.remove(path)
-        return {"ok": True}
+def delete_each(workflow_ids):
+    """Delete each of the caller's workflows, reporting failures individually."""
+    deleted, failed = [], []
+    for workflow_id in dict.fromkeys(workflow_ids):
+        try:
+            with workflows.locked(workflow_id):
+                path, state = workflows.load(workflow_id, g.api_user_id)
+                idle(path, state)
+                workflows.remove(path)
+            deleted.append(workflow_id)
+        except HTTPException as exc:
+            message = getattr(exc, "data", {}).get("message", exc.description)
+            failed.append({"workflow_id": workflow_id, "error": message})
+    return {"ok": not failed, "deleted": deleted, "failed": failed}
 
 
 @blueprint.route("/workflows")
@@ -571,3 +612,44 @@ class Workflows(MethodView):
     def get(self):
         """List active workflows with their creation and update times."""
         return {"workflows": workflows.owned(g.api_user_id)}
+
+
+@blueprint.route("/delete/<workflow_id>")
+class Delete(MethodView):
+    """Delete one or several workflows."""
+
+    @api_doc
+    @blueprint.response(200, schemas.DeleteResult)
+    def delete(self, workflow_id):
+        """Delete a workflow, or several given as comma-separated IDs.
+
+        A single ID returns `{"ok": true}` or an error status. With several IDs
+        (up to 100), each is handled independently: missing, foreign or running
+        workflows are listed in `failed` and the rest are deleted.
+        """
+        if "," not in workflow_id:
+            with workflows.locked(workflow_id):
+                path, state = workflows.load(workflow_id, g.api_user_id)
+                idle(path, state)
+                workflows.remove(path)
+            return {"ok": True}
+        ids = [item.strip() for item in workflow_id.split(",") if item.strip()]
+        if not 0 < len(ids) <= MAX_BULK_DELETE:
+            abort(400, message=f"Provide between 1 and {MAX_BULK_DELETE} workflow IDs.")
+        return delete_each(ids)
+
+
+@blueprint.route("/delete")
+class DeleteAll(MethodView):
+    """Delete every workflow of the caller."""
+
+    @api_doc
+    @blueprint.response(200, schemas.DeleteResult)
+    def delete(self):
+        """Delete all of the caller's workflows.
+
+        Running workflows are listed in `failed` and left in place.
+        """
+        return delete_each(
+            item["workflow_id"] for item in workflows.owned(g.api_user_id)
+        )

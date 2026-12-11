@@ -37,10 +37,6 @@ class ChunkSessionForm(Schema):
     )
 
 
-class MetadataForm(Schema):
-    metadata = Upload(required=True)
-
-
 class WorkflowSchema(Schema):
     workflow_id = fields.UUID(required=True)
 
@@ -85,3 +81,14 @@ class WorkflowList(Schema):
 
 class SuccessSchema(Schema):
     ok = fields.Bool(required=True)
+
+
+class DeleteFailure(Schema):
+    workflow_id = fields.Str(required=True)
+    error = fields.Str(required=True)
+
+
+class DeleteResult(Schema):
+    ok = fields.Bool(required=True)
+    deleted = fields.List(fields.UUID())
+    failed = fields.List(fields.Nested(DeleteFailure))

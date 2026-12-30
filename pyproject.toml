@@ -37,7 +37,7 @@ dependencies = [
     "Flask==3.1.3",
     "Werkzeug==3.1.9",
     "MDAnalysis==2.11.0",
-    "python-dotenv==1.2.4",
+    "python-dotenv==1.2.5",
     "gunicorn>=26,<28",
     "biosim-extractor>=1.2.2,<2.0"
 ]
